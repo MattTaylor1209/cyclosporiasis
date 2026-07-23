@@ -72,6 +72,9 @@ app_css <- HTML(sprintf("
   .dataTables_wrapper { color: %s; }
 ", MUTED, MUTED, RULE, FLAG, FLAG, FLAG, INK, MUTED))
 
+# Bootstrap 5.3 colour-mode overrides, so the chrome flips without a recompile
+dark_css <- HTML(dark_mode_css())
+
 # --- UI ---------------------------------------------------------------------
 
 ui <- page_sidebar(
@@ -81,10 +84,13 @@ ui <- page_sidebar(
   # plot heights get overridden and the page is crushed into the viewport.
   # With it, the page scrolls and each card sizes to its declared content.
   fillable = FALSE,
-  tags$head(tags$style(app_css)),
+  tags$head(tags$style(app_css), tags$style(dark_css)),
   
   sidebar = sidebar(
     width = 300,
+    
+    # bslib >= 0.7. Sets data-bs-theme on <html> and exposes "light"/"dark".
+    input_dark_mode(id = "color_mode", mode = "light"),
     
     div(class = "eyebrow", "Season"),
     selectInput(
@@ -147,22 +153,19 @@ ui <- page_sidebar(
     value_box(
       title = "Cases in window", height = "110px",
       value = textOutput("kpi_total", inline = TRUE),
-      showcase = NULL, theme = value_box_theme(bg = PANEL, fg = TEXT)
+      showcase = NULL
     ),
     value_box(
       title = "Jurisdictions reporting", height = "110px",
-      value = textOutput("kpi_states", inline = TRUE),
-      theme = value_box_theme(bg = PANEL, fg = TEXT)
+      value = textOutput("kpi_states", inline = TRUE)
     ),
     value_box(
       title = "Peak week", height = "110px",
-      value = textOutput("kpi_peak", inline = TRUE),
-      theme = value_box_theme(bg = PANEL, fg = TEXT)
+      value = textOutput("kpi_peak", inline = TRUE)
     ),
     value_box(
       title = "Vs same window, prior year", height = "110px",
-      value = textOutput("kpi_yoy", inline = TRUE),
-      theme = value_box_theme(bg = PANEL, fg = TEXT)
+      value = textOutput("kpi_yoy", inline = TRUE)
     )
   ),
   
@@ -239,6 +242,10 @@ ui <- page_sidebar(
 # --- Server -----------------------------------------------------------------
 
 server <- function(input, output, session) {
+  
+  # Everything rendered server-side (ggplot PNGs, leaflet polygons) has to be
+  # told the mode explicitly - CSS cannot reach it.
+  pal <- reactive(palette_for(input$color_mode %||% "light"))
   
   selected_state <- reactiveVal(NULL)
   
@@ -358,9 +365,9 @@ server <- function(input, output, session) {
     if (!is.finite(rng[2]) || rng[2] <= 0) rng <- c(0, 1)
     
     if (isTRUE(input$log_scale)) {
-      colorNumeric(OOCYST_RAMP, domain = log1p(c(0, rng[2])), na.color = RULE)
+      colorNumeric(pal()$ramp, domain = log1p(c(0, rng[2])), na.color = pal()$rule)
     } else {
-      colorNumeric(OOCYST_RAMP, domain = c(0, rng[2]), na.color = RULE)
+      colorNumeric(pal()$ramp, domain = c(0, rng[2]), na.color = pal()$rule)
     }
   })
   
@@ -374,7 +381,7 @@ server <- function(input, output, session) {
       zoomControl = TRUE, minZoom = 3, maxZoom = 7, attributionControl = TRUE
     )) |>
       addProviderTiles(
-        providers$CartoDB.DarkMatterNoLabels,
+        pal()$tiles,
         options = providerTileOptions(opacity = 0.55)
       ) |>
       setView(lng = -98.6, lat = 39.5, zoom = 4)
@@ -402,17 +409,17 @@ server <- function(input, output, session) {
         layerId      = ~state,
         fillColor    = fill_for(d$value),
         fillOpacity  = 0.85,
-        color        = RULE,
+        color        = pal()$rule,
         weight       = 0.8,
         label        = lbl,
         highlightOptions = highlightOptions(
-          weight = 2.5, color = ACCENT, fillOpacity = 0.95, bringToFront = TRUE
+          weight = 2.5, color = pal()$accent, fillOpacity = 0.95, bringToFront = TRUE
         )
       ) |>
       addLegend(
         layerId  = "legend",
         position = "bottomright",
-        colors   = c(fill_for(legend_breaks()), RULE),
+        colors   = c(fill_for(legend_breaks()), pal()$rule),
         labels   = c(legend_labels(), "not reportable"),
         title    = metric_label(),
         opacity  = 0.9
@@ -441,7 +448,7 @@ server <- function(input, output, session) {
       proxy |>
         addPolygons(
           data = geom, group = "selection",
-          fill = FALSE, color = ACCENT, weight = 3, opacity = 1
+          fill = FALSE, color = pal()$accent, weight = 3, opacity = 1
         )
     }
   })
@@ -462,24 +469,25 @@ server <- function(input, output, session) {
   })
   
   output$epi_curve <- renderPlot({
+    p  <- pal()
     d  <- detail_series()
     yr <- as.integer(input$year)
     
     ggplot(d, aes(mmwr_week, cases, group = mmwr_year)) +
-      season_band() +
+      season_band(p) +
       geom_line(
         data = filter(d, mmwr_year != yr),
-        colour = MUTED, alpha = 0.35, linewidth = 0.4
+        colour = p$muted, alpha = 0.35, linewidth = 0.4
       ) +
       geom_line(
         data = filter(d, mmwr_year == yr),
-        colour = ACCENT, linewidth = 1.1
+        colour = p$accent, linewidth = 1.1
       ) +
       annotate(
         "rect",
         xmin = input$weeks[1] - 0.5, xmax = input$weeks[2] + 0.5,
         ymin = -Inf, ymax = Inf,
-        fill = NA, colour = TEXT, linetype = "dotted", linewidth = 0.4
+        fill = NA, colour = p$text, linetype = "dotted", linewidth = 0.4
       ) +
       scale_x_continuous(limits = c(1, 53), breaks = seq(4, 52, 8)) +
       labs(
@@ -488,15 +496,16 @@ server <- function(input, output, session) {
         subtitle = "Dotted box marks the selected week window",
         x = "MMWR week", y = "Cases"
       ) +
-      theme_surveillance()
-  }, bg = PANEL)
+      theme_surveillance(p)
+  }, bg = "transparent")
   
   output$season_heatmap <- renderPlot({
+    p <- pal()
     d <- detail_series()
     ggplot(d, aes(mmwr_week, factor(mmwr_year), fill = cases)) +
       geom_tile() +
       scale_fill_gradientn(
-        colours = OOCYST_RAMP, trans = "log1p", name = "Cases",
+        colours = p$ramp, trans = "log1p", name = "Cases",
         # linear breaks bunch up at the top under log1p; space them in
         # transformed units instead
         breaks = function(lims) {
@@ -508,12 +517,13 @@ server <- function(input, output, session) {
       ) +
       scale_x_continuous(limits = c(0.5, 53.5), breaks = seq(4, 52, 8), expand = c(0, 0)) +
       labs(title = "Seasonality", x = "MMWR week", y = NULL) +
-      theme_surveillance()
-  }, bg = PANEL)
+      theme_surveillance(p)
+  }, bg = "transparent")
   
   # --- Ranking ---
   
   output$ranking <- renderPlot({
+    p <- pal()
     d <- state_metric() |>
       filter(!is.na(value)) |>
       slice_max(value, n = 20, with_ties = FALSE) |>
@@ -523,34 +533,35 @@ server <- function(input, output, session) {
     
     ggplot(d, aes(value, state, fill = value)) +
       geom_col(width = 0.72) +
-      scale_fill_gradientn(colours = OOCYST_RAMP, guide = "none") +
+      scale_fill_gradientn(colours = p$ramp, guide = "none") +
       scale_x_continuous(expand = expansion(mult = c(0, 0.06))) +
       labs(
         title = paste0(metric_label(), ", ", input$year,
                        " weeks ", input$weeks[1], "-", input$weeks[2]),
         x = metric_label(), y = NULL
       ) +
-      theme_surveillance(base_size = 13)
-  }, bg = PANEL)
+      theme_surveillance(p, base_size = 13)
+  }, bg = "transparent")
   
   # --- National trend ---
   
   output$national <- renderPlot({
+    p <- pal()
     d <- weekly |>
       group_by(mmwr_year, mmwr_week, week_ending) |>
       summarise(cases = sum(cases, na.rm = TRUE), .groups = "drop") |>
       arrange(week_ending)
     
     ggplot(d, aes(week_ending, cases)) +
-      geom_col(fill = ACCENT, alpha = 0.85, width = 6) +
+      geom_col(fill = p$accent, alpha = 0.85, width = 6) +
       scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
       labs(
         title    = "National weekly cases, all reporting jurisdictions",
         subtitle = "Provisional counts; the final weeks are incomplete",
         x = NULL, y = "Cases"
       ) +
-      theme_surveillance(base_size = 13)
-  }, bg = PANEL)
+      theme_surveillance(p, base_size = 13)
+  }, bg = "transparent")
   
   # --- Table ---
   
@@ -564,6 +575,10 @@ server <- function(input, output, session) {
         `Population` = ifelse(is.na(population), NA, round(population)),
         `Per 100,000` = ifelse(is.na(rate), NA, round(rate, 3))
       )
+    
+    # Empty columns are worse than absent ones - they look like missing data
+    # rather than an absent denominator file
+    if (all(is.na(d$Population))) d <- select(d, -Population, -`Per 100,000`)
     
     datatable(
       d,
