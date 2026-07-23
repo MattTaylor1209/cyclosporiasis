@@ -119,12 +119,28 @@ load_population <- function(path = POPULATION_CSV) {
     dplyr::mutate(year = as.integer(year), population = as.numeric(population))
 }
 
-#' State polygons, AK/HI/DC repositioned, cached to data/states_sf.rds
+#' State polygons in true lon/lat, cached under data/
+#'
+#' `shift = FALSE` (default) keeps every state where it actually is, which is
+#' what a slippy map with a real basemap requires: the tiles show true
+#' geography, so the polygons must too. Alaska and Hawaii sit off-screen at the
+#' default view and are reached by panning or zooming out.
+#'
+#' `shift = TRUE` uses tigris::shift_geometry() to tuck Alaska and Hawaii below
+#' the southwest. That reprojects to Albers and *translates* them, so the
+#' resulting coordinates are no longer real positions - only use it with the
+#' basemap turned off, or the polygons will contradict the tiles.
 #'
 #' Primary source is tigris (Census cartographic boundary file). Falls back to
 #' the maps package, which has no AK/HI/DC - the app warns rather than silently
 #' dropping states.
-load_states_sf <- function(cache = STATES_SF_CACHE) {
+load_states_sf <- function(shift = FALSE, cache = NULL) {
+  if (is.null(cache)) {
+    cache <- file.path(
+      APP_DATA_DIR,
+      if (shift) "states_sf_shifted.rds" else "states_sf.rds"
+    )
+  }
   if (file.exists(cache)) return(readRDS(cache))
   
   if (requireNamespace("tigris", quietly = TRUE)) {
@@ -139,10 +155,17 @@ load_states_sf <- function(cache = STATES_SF_CACHE) {
         dplyr::filter(NAME %in% state_lookup()$state) |>
         dplyr::select(state = NAME, geometry)
       
-      if ("shift_geometry" %in% getNamespaceExports("tigris")) {
+      if (shift && "shift_geometry" %in% getNamespaceExports("tigris")) {
         sf_states <- tigris::shift_geometry(sf_states)
+        sf_states <- sf::st_transform(sf_states, 4326)
+      } else {
+        sf_states <- sf::st_transform(sf_states, 4326)
+        # The Aleutians cross the antimeridian. Left alone, Alaska renders as a
+        # band smeared across the full width of the map; this splits it at 180.
+        sf_states <- try(sf::st_wrap_dateline(sf_states), silent = TRUE) |>
+          (\(x) if (inherits(x, "try-error")) sf::st_transform(sf_states, 4326) else x)()
       }
-      sf_states <- sf::st_transform(sf_states, 4326)
+      
       dir.create(dirname(cache), showWarnings = FALSE, recursive = TRUE)
       saveRDS(sf_states, cache)
       return(sf_states)

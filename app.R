@@ -28,7 +28,7 @@ source("data-raw/fetch_population.R")
 
 weekly    <- load_weekly()
 pop       <- load_population()
-states_sf <- load_states_sf()
+states_sf <- load_states_sf(shift = FALSE)
 
 IS_SIMULATED <- any(weekly$source == "simulated")
 YEARS        <- sort(unique(weekly$mmwr_year))
