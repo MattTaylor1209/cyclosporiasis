@@ -37,7 +37,7 @@ reporting_area_to_state <- function(x) {
   key[key == "NEW YORK CITY"] <- "NEW YORK"          # fold NYC into NY State
   key[key == "NEW YORK (EXCLUDING NEW YORK CITY)"] <- "NEW YORK"
   key[key == "DISTRICT OF COLUMBIA"] <- "DISTRICT OF COLUMBIA"
-
+  
   lut <- state_lookup()
   idx <- match(key, toupper(lut$state))
   lut$state[idx]
@@ -81,7 +81,7 @@ load_weekly <- function(path = WEEKLY_CSV) {
   if (!file.exists(path)) {
     return(simulate_weekly())
   }
-
+  
   df <- readr::read_csv(path, show_col_types = FALSE)
   required <- c("state", "mmwr_year", "mmwr_week", "cases")
   missing  <- setdiff(required, names(df))
@@ -92,9 +92,9 @@ load_weekly <- function(path = WEEKLY_CSV) {
       call. = FALSE
     )
   }
-
+  
   if (!"source" %in% names(df)) df$source <- "NNDSS"
-
+  
   df |>
     dplyr::mutate(
       mmwr_year = as.integer(mmwr_year),
@@ -126,7 +126,7 @@ load_population <- function(path = POPULATION_CSV) {
 #' dropping states.
 load_states_sf <- function(cache = STATES_SF_CACHE) {
   if (file.exists(cache)) return(readRDS(cache))
-
+  
   if (requireNamespace("tigris", quietly = TRUE)) {
     sf_states <- try(
       suppressMessages(
@@ -138,7 +138,7 @@ load_states_sf <- function(cache = STATES_SF_CACHE) {
       sf_states <- sf_states |>
         dplyr::filter(NAME %in% state_lookup()$state) |>
         dplyr::select(state = NAME, geometry)
-
+      
       if ("shift_geometry" %in% getNamespaceExports("tigris")) {
         sf_states <- tigris::shift_geometry(sf_states)
       }
@@ -148,7 +148,7 @@ load_states_sf <- function(cache = STATES_SF_CACHE) {
       return(sf_states)
     }
   }
-
+  
   warning(
     "Could not build state polygons with tigris; falling back to the maps ",
     "package (no Alaska, Hawaii or DC). install.packages('tigris') and run ",
@@ -171,27 +171,27 @@ load_states_sf <- function(cache = STATES_SF_CACHE) {
 simulate_weekly <- function(years = 2019:2026, seed = 20260723) {
   set.seed(seed)
   states <- state_lookup()$state
-
+  
   # relative reporting intensity per state, roughly log-normal
   intensity <- stats::setNames(
     stats::rlnorm(length(states), meanlog = -0.4, sdlog = 1.1),
     states
   )
-
+  
   grid <- tidyr::expand_grid(
     state     = states,
     mmwr_year = years,
     mmwr_week = 1:52
   )
-
+  
   # truncate the current year at a partially reported week
   current_year <- max(years)
   grid <- dplyr::filter(
     grid, !(mmwr_year == current_year & mmwr_week > 28)
   )
-
+  
   seasonal <- function(w) exp(-((w - 26)^2) / (2 * 5.5^2))
-
+  
   out <- grid |>
     dplyr::mutate(
       year_effect = dplyr::case_when(
@@ -203,7 +203,7 @@ simulate_weekly <- function(years = 2019:2026, seed = 20260723) {
       mu    = 0.9 * intensity[state] * year_effect * seasonal(mmwr_week) + 0.02,
       cases = stats::rnbinom(dplyr::n(), mu = mu, size = 1.2)
     )
-
+  
   # a few states carrying a disproportionate share of the 2026 season
   hot <- c("Michigan", "Ohio", "Texas", "Illinois", "Georgia")
   out <- out |>
@@ -217,54 +217,118 @@ simulate_weekly <- function(years = 2019:2026, seed = 20260723) {
     ) |>
     dplyr::select(state, mmwr_year, mmwr_week, cases, source) |>
     dplyr::mutate(week_ending = mmwr_week_ending(mmwr_year, mmwr_week))
-
+  
   out
 }
 
 # --- Palette ----------------------------------------------------------------
 
 # Cyclospora oocysts are identified in the diagnostic lab by their blue
-# autofluorescence under UV epifluorescence. The choropleth ramp is built from
-# that: dark field, oocyst blue, bright rim.
-OOCYST_RAMP <- c("#101A2B", "#16324F", "#1D5C7A", "#2E8FA8", "#5FC4D0", "#B9EDF2")
+# autofluorescence under UV epifluorescence. Both ramps are built from that
+# hue; only the direction changes. On a light panel low counts must be the pale
+# end, on a dark panel they must be the dark end, or quiet states end up
+# shouting.
+PALETTES <- list(
+  light = list(
+    ink    = "#F4F6F8",
+    panel  = "#FFFFFF",
+    rule   = "#D9DFE6",
+    text   = "#1A2430",
+    muted  = "#5D6B7A",
+    accent = "#10748A",   # darkened from the dark-mode cyan for contrast on white
+    flag   = "#9A5B00",
+    ramp   = c("#EDF5F7", "#C2E2E8", "#8ACBD6", "#4FA5B8", "#256F8C", "#0F3A52"),
+    tiles  = "CartoDB.PositronNoLabels",
+    band   = 0.10          # season-band alpha; needs more on white
+  ),
+  dark = list(
+    ink    = "#0D1420",
+    panel  = "#202A34",
+    rule   = "#243449",
+    text   = "#DDE7F2",
+    muted  = "#8CA0B8",
+    accent = "#5FC4D0",
+    flag   = "#E8A33D",
+    ramp   = c("#18222F", "#16324F", "#1D5C7A", "#2E8FA8", "#5FC4D0", "#B9EDF2"),
+    tiles  = "CartoDB.DarkMatterNoLabels",
+    band   = 0.06
+  )
+)
 
-INK      <- "#0D1420"
-PANEL    <- "#202A34"
-RULE     <- "#243449"
-TEXT     <- "#DDE7F2"
-MUTED    <- "#8CA0B8"
-ACCENT   <- "#5FC4D0"
-FLAG     <- "#E8A33D"
+#' Look up a palette by mode name, defaulting to light
+palette_for <- function(mode = "light") {
+  PALETTES[[if (identical(mode, "dark")) "dark" else "light"]]
+}
+
+# The flat constants still exist and now point at the light palette, so
+# bs_theme() and the CSS string keep working unchanged.
+LIGHT <- PALETTES$light
+DARK  <- PALETTES$dark
+
+INK         <- LIGHT$ink
+PANEL       <- LIGHT$panel
+RULE        <- LIGHT$rule
+TEXT        <- LIGHT$text
+MUTED       <- LIGHT$muted
+ACCENT      <- LIGHT$accent
+FLAG        <- LIGHT$flag
+OOCYST_RAMP <- LIGHT$ramp
 
 #' ggplot theme matched to the app chrome
-theme_surveillance <- function(base_size = 12) {
+#'
+#' Backgrounds are left transparent rather than filled: the PNG then shows
+#' whatever the card behind it is, so the plots follow a light/dark switch for
+#' free and only the ink colours need to be reactive.
+theme_surveillance <- function(p = LIGHT, base_size = 12) {
   ggplot2::theme_minimal(base_size = base_size) +
     ggplot2::theme(
-      plot.background    = ggplot2::element_rect(fill = PANEL, colour = NA),
-      panel.background   = ggplot2::element_rect(fill = PANEL, colour = NA),
-      panel.grid.major   = ggplot2::element_line(colour = RULE, linewidth = 0.3),
+      plot.background    = ggplot2::element_rect(fill = NA, colour = NA),
+      panel.background   = ggplot2::element_rect(fill = NA, colour = NA),
+      panel.grid.major   = ggplot2::element_line(colour = p$rule, linewidth = 0.3),
       panel.grid.minor   = ggplot2::element_blank(),
-      text               = ggplot2::element_text(colour = TEXT),
-      axis.text          = ggplot2::element_text(colour = MUTED, size = base_size - 2),
-      axis.title         = ggplot2::element_text(colour = MUTED, size = base_size - 2),
-      plot.title         = ggplot2::element_text(colour = TEXT, face = "bold", size = base_size + 1),
-      plot.subtitle      = ggplot2::element_text(colour = MUTED, size = base_size - 2),
-      legend.background  = ggplot2::element_rect(fill = PANEL, colour = NA),
-      legend.key         = ggplot2::element_rect(fill = PANEL, colour = NA),
-      legend.text        = ggplot2::element_text(colour = MUTED, size = base_size - 3),
-      legend.title       = ggplot2::element_text(colour = MUTED, size = base_size - 3),
-      strip.text         = ggplot2::element_text(colour = TEXT, face = "bold")
+      text               = ggplot2::element_text(colour = p$text),
+      axis.text          = ggplot2::element_text(colour = p$muted, size = base_size - 2),
+      axis.title         = ggplot2::element_text(colour = p$muted, size = base_size - 2),
+      plot.title         = ggplot2::element_text(colour = p$text, face = "bold", size = base_size + 1),
+      plot.subtitle      = ggplot2::element_text(colour = p$muted, size = base_size - 2),
+      legend.background  = ggplot2::element_rect(fill = NA, colour = NA),
+      legend.key         = ggplot2::element_rect(fill = NA, colour = NA),
+      legend.text        = ggplot2::element_text(colour = p$muted, size = base_size - 3),
+      legend.title       = ggplot2::element_text(colour = p$muted, size = base_size - 3),
+      strip.text         = ggplot2::element_text(colour = p$text, face = "bold")
     )
 }
 
 #' Shade the domestic-acquisition season on a week-of-year axis
-season_band <- function() {
+season_band <- function(p = LIGHT) {
   ggplot2::annotate(
     "rect",
     xmin = SEASON_WEEKS[1], xmax = SEASON_WEEKS[2],
     ymin = -Inf, ymax = Inf,
-    fill = ACCENT, alpha = 0.06
+    fill = p$accent, alpha = p$band
   )
+}
+
+#' CSS custom-property overrides applied when Bootstrap is in dark mode
+#'
+#' Bootstrap 5.3 puts its colour mode on the <html> element, so this needs no
+#' Sass recompile - the toggle just flips an attribute and these rules win.
+#' html[data-bs-theme] outranks :root on specificity, which is why it is
+#' written that way.
+dark_mode_css <- function(d = DARK) {
+  sprintf("
+    html[data-bs-theme='dark'] {
+      --bs-body-bg: %s; --bs-body-color: %s; --bs-border-color: %s;
+    }
+    html[data-bs-theme='dark'] .card,
+    html[data-bs-theme='dark'] .bslib-value-box,
+    html[data-bs-theme='dark'] .nav-tabs .nav-link.active {
+      background-color: %s !important; border-color: %s !important;
+    }
+    html[data-bs-theme='dark'] .leaflet-container { background: %s !important; }
+    html[data-bs-theme='dark'] .eyebrow,
+    html[data-bs-theme='dark'] .provenance { color: %s; }
+  ", d$ink, d$text, d$rule, d$panel, d$rule, d$ink, d$muted)
 }
 
 # --- Small utilities --------------------------------------------------------
