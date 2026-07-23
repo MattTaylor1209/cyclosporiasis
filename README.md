@@ -1,6 +1,3 @@
----
-editor_options: markdown: wrap: 72
----
 # Cyclosporiasis surveillance tracker
 A Shiny app for weekly *Cyclospora cayetanensis* case counts by US state: a
 clickable choropleth, per-state epi curves, and a seasonality view.
